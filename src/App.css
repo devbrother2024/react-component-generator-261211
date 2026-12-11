@@ -103,6 +103,9 @@
 }
 
 .prompt-textarea::placeholder, .api-key-field input::placeholder { color: var(--muted); }
+.prompt-length-message { margin: 0; color: var(--muted); font-size: .78rem; }
+.prompt-textarea[aria-invalid="true"] { border-color: #8c222d; }
+.prompt-textarea[aria-invalid="true"] + .prompt-length-message { color: #8c222d; }
 .prompt-submit { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .keyboard-hint { color: var(--muted); font: .74rem var(--mono); }
 .keyboard-hint kbd { font: inherit; }
