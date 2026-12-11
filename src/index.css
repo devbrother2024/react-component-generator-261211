@@ -1,0 +1,31 @@
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: light;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  --page: #eeeae0;
+  --paper: #fbf8ef;
+  --ink: #262439;
+  --muted: #605b70;
+  --accent: #523db0;
+  --lavender: #e7dffc;
+  --line: #c9c2b5;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--page);
+  color: var(--ink);
+  font-family: "Avenir Next", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+}
+
+button, input, select, textarea { font: inherit; }
+:where(button, input, select, textarea, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
