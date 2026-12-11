@@ -69,3 +69,33 @@ describe('새로고침 후 상태 복원', () => {
     expect(screen.queryByRole('button', { name: '전체 삭제' })).not.toBeInTheDocument();
   });
 });
+
+it('생성 중에는 코드를 누적해서 표시하고 완료 후 미리보기로 전환한다', async () => {
+  const user = userEvent.setup();
+  const { readable, writable } = new TransformStream<Uint8Array>();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  const send = (event: object) => writer.write(encoder.encode(JSON.stringify(event) + '\n'));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/config'
+    ? Response.json({ envKeys: { google: true, anthropic: false } })
+    : new Response(readable, { headers: { 'Content-Type': 'application/x-ndjson' } }),
+  ));
+  render(<App />);
+  await screen.findByPlaceholderText('서버 키 사용 중');
+  await user.type(screen.getByRole('textbox', { name: '프롬프트' }), '스트리밍 카드');
+  await user.click(screen.getByRole('button', { name: '컴포넌트 생성' }));
+
+  const results = within(screen.getByRole('region', { name: '작업 결과' }));
+  const transfer = send({ type: 'delta', text: 'render(<div>' });
+  expect(results.getByRole('button', { name: '코드' })).toHaveAttribute('aria-pressed', 'true');
+  await transfer;
+  await results.findByText('render(<div>');
+  await send({ type: 'delta', text: '완료된 카드' });
+  await results.findByText('render(<div>완료된 카드');
+  expect(Object.values(localStorage).join('')).not.toContain('스트리밍 카드');
+
+  await send({ type: 'done', code: 'render(<div>완료된 카드</div>)' });
+  await writer.close();
+  expect(await results.findByText('완료된 카드')).toBeVisible();
+  expect(results.getByRole('button', { name: '미리보기' })).toHaveAttribute('aria-pressed', 'true');
+});

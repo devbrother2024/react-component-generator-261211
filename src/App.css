@@ -222,13 +222,6 @@
 .preview-render { display: grid; align-items: center; min-height: 230px; padding: clamp(8px, 2vw, 20px); overflow: auto; background: #fff; border: 1px solid var(--line); }
 .code-block { min-height: 230px; max-height: 550px; overflow: auto; margin: 0; padding: 16px; background: var(--ink); color: var(--paper); font: .82rem/1.65 var(--mono); }
 .error-banner, .preview-error { margin: 10px; padding: 10px; color: #8c222d; background: #ffe7e6; font-size: .84rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-.loading-card { display: flex; align-items: center; gap: 10px; padding: 12px 15px; background: var(--lavender); }
-.loading-card p { margin: 0; font-size: .86rem; }
-.loading-pulse { width: 9px; height: 9px; background: var(--accent); }
-@media (prefers-reduced-motion: no-preference) {
-  .loading-pulse { animation: blink 1s steps(2, jump-none) infinite alternate; }
-  @keyframes blink { to { opacity: .3; } }
-}
 @media (max-width: 760px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .empty-state { min-height: 305px; }

@@ -21,7 +21,7 @@ function App() {
     anthropic: false,
     google: false,
   });
-  const { components, promptHistory, isLoading, error, generate, removeComponent, clearAll } =
+  const { components, draft, promptHistory, isLoading, error, generate, removeComponent, clearAll } =
     useComponentGenerator();
 
   useEffect(() => {
@@ -142,21 +142,15 @@ function App() {
               </div>
             )}
 
-            {isLoading && (
-              <div className="loading-card" role="status">
-                <div className="loading-pulse" />
-                <p>컴포넌트를 생성하고 있습니다...</p>
-              </div>
-            )}
-
             <div className="results-grid">
-              {components.map((component) => (
+              {(draft ? [draft, ...components] : components).map((component) => (
                 <ComponentCard
                   key={component.id}
                   component={component}
                   onRemove={removeComponent}
                   onRegenerate={handleGenerate}
                   isLoading={isLoading}
+                  isStreaming={component.id === draft?.id}
                 />
               ))}
             </div>

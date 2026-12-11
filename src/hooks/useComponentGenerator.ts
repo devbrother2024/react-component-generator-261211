@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
+import { streamLines } from '../utils/streamLines';
 import type { GeneratedComponent, Provider } from '../types';
 
 import { readLocalStorage, writeLocalStorage } from '../utils/localStorage';
@@ -21,6 +22,7 @@ function readComponents(): GeneratedComponent[] {
 
 interface UseComponentGeneratorReturn {
   components: GeneratedComponent[];
+  draft: GeneratedComponent | null;
   promptHistory: string[];
   isLoading: boolean;
   error: string | null;
@@ -35,7 +37,7 @@ export function useComponentGenerator(): UseComponentGeneratorReturn {
     const saved = readLocalStorage('promptHistory');
     return Array.isArray(saved) ? saved.filter((prompt): prompt is string => typeof prompt === 'string') : [];
   });
-  const [isLoading, setIsLoading] = useState(false);
+  const [draft, setDraft] = useState<GeneratedComponent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -47,36 +49,37 @@ export function useComponentGenerator(): UseComponentGeneratorReturn {
   }, [promptHistory]);
 
   const generate = useCallback(async (prompt: string, apiKey: string | undefined, provider: Provider) => {
-    setIsLoading(true);
+    const component: GeneratedComponent = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      prompt,
+      code: '',
+      createdAt: new Date(),
+    };
+    setDraft(component);
     setError(null);
 
     try {
       const res = await fetch('/api/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
         body: JSON.stringify({ prompt, ...(apiKey && { apiKey }), provider }),
       });
 
-      const data = await res.json();
-
       if (!res.ok) {
+        const data = await res.json();
         throw new Error(data.error || 'Failed to generate component');
       }
 
-      const newComponent: GeneratedComponent = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        prompt,
-        code: data.code,
-        createdAt: new Date(),
-      };
-
-      setComponents((prev) => [newComponent, ...prev]);
+      const code = res.headers.get('Content-Type')?.includes('application/x-ndjson')
+        ? await readGeneration(res.body, (code) => setDraft({ ...component, code }))
+        : (await res.json()).code;
+      setComponents((prev) => [{ ...component, code }, ...prev]);
       setPromptHistory((prev) => [prompt, ...prev.filter((entry) => entry !== prompt)]);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       setError(message);
     } finally {
-      setIsLoading(false);
+      setDraft(null);
     }
   }, []);
 
@@ -88,5 +91,31 @@ export function useComponentGenerator(): UseComponentGeneratorReturn {
     setComponents([]);
   }, []);
 
-  return { components, promptHistory, isLoading, error, generate, removeComponent, clearAll };
+  return { components, draft, promptHistory, isLoading: draft !== null, error, generate, removeComponent, clearAll };
+}
+
+async function readGeneration(
+  body: ReadableStream<Uint8Array> | null,
+  updateCode: (code: string) => void,
+): Promise<string> {
+  let code = '';
+  for await (const line of streamLines(body)) {
+    if (!line) continue;
+    const event = JSON.parse(line);
+    switch (event.type) {
+      case 'delta':
+        code += event.text;
+        updateCode(code);
+        break;
+      case 'reset':
+        code = '';
+        updateCode(code);
+        break;
+      case 'done':
+        return event.code;
+      case 'error':
+        throw new Error(event.message);
+    }
+  }
+  throw new Error('코드 생성이 완료되기 전에 연결이 끊겼습니다.');
 }
