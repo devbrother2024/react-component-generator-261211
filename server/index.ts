@@ -1,3 +1,4 @@
+import { streamLines } from '../src/utils/streamLines';
 import { stripCodeFences, ensureRenderCall } from './generator';
 import { withModelFallback } from './fallback';
 
@@ -65,15 +66,41 @@ function resolveApiKey(provider: Provider, clientKey?: string): string | null {
   return clientKey || ENV_KEYS[provider] || null;
 }
 
-async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
+type GenerationEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'reset' }
+  | { type: 'done'; code: string }
+  | { type: 'error'; message: string };
+
+type Emit = (event: GenerationEvent) => void;
+
+const TRUNCATED = '생성된 코드가 너무 길어 잘렸습니다. 더 간단한 컴포넌트를 요청해주세요.';
+const INTERRUPTED = '코드 생성이 완료되기 전에 연결이 끊겼습니다.';
+
+async function* readSse<T>(body: ReadableStream<Uint8Array> | null) {
+  let data: string[] = [];
+  for await (const line of streamLines(body)) {
+    if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+    if (!line && data.length) {
+      yield JSON.parse(data.join('\n')) as T;
+      data = [];
+    }
+  }
+}
+
+async function callAnthropic(
+  prompt: string, apiKey: string, signal: AbortSignal, emit?: Emit,
+): Promise<string> {
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': apiKey,
       'anthropic-version': '2023-06-01',
     },
     body: JSON.stringify({
+      ...(emit && { stream: true }),
       model: 'claude-haiku-4-5-20251001',
       max_tokens: 4096,
       system: SYSTEM_PROMPT,
@@ -83,6 +110,38 @@ async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
 
   if (!response.ok) {
     throw new Error(`Claude API error: ${response.status}`);
+  }
+
+  if (emit) {
+    let text = '';
+    const events = readSse<{
+      type: string;
+      delta?: { type?: string; text?: string; stop_reason?: string };
+      content_block?: { type: string; text?: string };
+      error?: { type?: string };
+    }>(response.body);
+    for await (const event of events) {
+      if (event.type === 'error') {
+        const type = event.error?.type;
+        if (type === 'overloaded_error') throw new Error('Claude API error: 503');
+        if (type === 'rate_limit_error') throw new Error('Claude API error: 429');
+        throw new Error('Claude API 스트리밍 요청에 실패했습니다.');
+      }
+      if (event.type === 'message_delta' && event.delta?.stop_reason === 'max_tokens') {
+        throw new Error(TRUNCATED);
+      }
+      const chunk = event.type === 'content_block_delta' && event.delta?.type === 'text_delta'
+        ? event.delta.text
+        : event.type === 'content_block_start' && event.content_block?.type === 'text'
+          ? event.content_block.text
+          : undefined;
+      if (chunk) {
+        text += chunk;
+        emit({ type: 'delta', text: chunk });
+      }
+      if (event.type === 'message_stop') return text;
+    }
+    throw new Error(INTERRUPTED);
   }
 
   const data = (await response.json()) as {
@@ -95,12 +154,24 @@ async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
     .join('');
 }
 
-async function callGoogleModel(prompt: string, apiKey: string, model: string): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+interface GoogleResponse {
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+    finishReason?: string;
+  }>;
+  error?: { code?: number };
+}
+
+async function callGoogleModel(
+  prompt: string, apiKey: string, model: string, signal: AbortSignal, emit?: Emit,
+): Promise<string> {
+  const action = emit ? 'streamGenerateContent?alt=sse' : 'generateContent';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:${action}`;
 
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    signal,
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -112,32 +183,104 @@ async function callGoogleModel(prompt: string, apiKey: string, model: string): P
     throw new Error(`Gemini API error: ${response.status}`);
   }
 
-  const data = (await response.json()) as {
-    candidates: Array<{
-      content: { parts: Array<{ text?: string }> };
-      finishReason?: string;
-    }>;
-  };
-
-  const candidate = data.candidates?.[0];
-  if (candidate?.finishReason === 'MAX_TOKENS') {
-    throw new Error('생성된 코드가 너무 길어 잘렸습니다. 더 간단한 컴포넌트를 요청해주세요.');
+  if (emit) {
+    let text = '';
+    let stopped = false;
+    for await (const data of readSse<GoogleResponse>(response.body)) {
+      if (data.error) throw new Error(`Gemini API error: ${data.error.code ?? 500}`);
+      const candidate = data.candidates?.[0];
+      if (candidate?.finishReason === 'MAX_TOKENS') throw new Error(TRUNCATED);
+      if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
+        throw new Error(`Gemini 코드 생성이 중단되었습니다 (${candidate.finishReason}).`);
+      }
+      const chunk = candidate?.content?.parts?.filter((part) => !part.thought)
+        .map((part) => part.text).join('');
+      if (chunk) {
+        text += chunk;
+        emit({ type: 'delta', text: chunk });
+      }
+      stopped ||= candidate?.finishReason === 'STOP';
+    }
+    if (!stopped) throw new Error(INTERRUPTED);
+    if (!text.trim()) throw new Error('Gemini가 코드를 반환하지 않았습니다.');
+    return text;
   }
 
-  return (
-    candidate?.content?.parts
-      ?.map((part) => part.text)
-      ?.join('') ?? ''
-  );
+  const data = (await response.json()) as GoogleResponse;
+  const candidate = data.candidates?.[0];
+  if (candidate?.finishReason === 'MAX_TOKENS') throw new Error(TRUNCATED);
+  return candidate?.content?.parts?.map((part) => part.text).join('') ?? '';
 }
 
-async function callGoogle(prompt: string, apiKey: string): Promise<string> {
-  return withModelFallback(GOOGLE_MODELS, (model) => callGoogleModel(prompt, apiKey, model));
+async function generateCode(
+  provider: Provider, prompt: string, apiKey: string, signal: AbortSignal, emit?: Emit,
+) {
+  let hasPartialCode = false;
+  const forward: Emit | undefined = emit && ((event) => {
+    hasPartialCode = true;
+    emit(event);
+  });
+  const text = provider === 'google'
+    ? await withModelFallback(GOOGLE_MODELS, (model) => {
+      signal.throwIfAborted();
+      if (hasPartialCode) {
+        emit?.({ type: 'reset' });
+        hasPartialCode = false;
+      }
+      return callGoogleModel(prompt, apiKey, model, signal, forward);
+    })
+    : await callAnthropic(prompt, apiKey, signal, emit);
+
+  const code = stripCodeFences(text);
+  if (emit && !code.trim()) throw new Error('모델이 코드를 반환하지 않았습니다.');
+  return ensureRenderCall(code);
+}
+
+function generationError(err: unknown) {
+  const message = err instanceof Error ? err.message : 'Unknown error';
+  if (message.includes('503')) {
+    return { message: 'API 서버가 일시적으로 과부하 상태입니다. 잠시 후 다시 시도해주세요.', status: 503 };
+  }
+  if (message.includes('429')) {
+    return { message: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.', status: 429 };
+  }
+  return { message, status: 500 };
+}
+
+function streamGeneration(req: Request, provider: Provider, prompt: string, apiKey: string) {
+  const abort = new AbortController();
+  const signal = AbortSignal.any([req.signal, abort.signal]);
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const emit: Emit = (event) => {
+        if (!signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+      };
+      try {
+        const code = await generateCode(provider, prompt, apiKey, signal, emit);
+        emit({ type: 'done', code });
+      } catch (err) {
+        emit({ type: 'error', message: generationError(err).message });
+      } finally {
+        if (!abort.signal.aborted) controller.close();
+      }
+    },
+    cancel(reason) {
+      abort.abort(reason);
+    },
+  });
+  return new Response(body, {
+    headers: {
+      ...CORS_HEADERS,
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+  });
 }
 
 const server = Bun.serve({
   port: 3002,
-  async fetch(req) {
+  async fetch(req, server) {
     if (req.method === 'OPTIONS') {
       return new Response(null, { headers: CORS_HEADERS });
     }
@@ -180,35 +323,16 @@ const server = Bun.serve({
           );
         }
 
-        const text =
-          provider === 'google'
-            ? await callGoogle(prompt, resolvedKey)
-            : await callAnthropic(prompt, resolvedKey);
+        if (req.headers.get('Accept') === 'application/x-ndjson') {
+          server.timeout(req, 0);
+          return streamGeneration(req, provider, prompt, resolvedKey);
+        }
 
-        const code = ensureRenderCall(stripCodeFences(text));
-
+        const code = await generateCode(provider, prompt, resolvedKey, req.signal);
         return Response.json({ code }, { headers: CORS_HEADERS });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unknown error';
-
-        if (message.includes('503')) {
-          return Response.json(
-            { error: 'API 서버가 일시적으로 과부하 상태입니다. 잠시 후 다시 시도해주세요.' },
-            { status: 503, headers: CORS_HEADERS }
-          );
-        }
-
-        if (message.includes('429')) {
-          return Response.json(
-            { error: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.' },
-            { status: 429, headers: CORS_HEADERS }
-          );
-        }
-
-        return Response.json(
-          { error: message },
-          { status: 500, headers: CORS_HEADERS }
-        );
+        const { message, status } = generationError(err);
+        return Response.json({ error: message }, { status, headers: CORS_HEADERS });
       }
     }
 
