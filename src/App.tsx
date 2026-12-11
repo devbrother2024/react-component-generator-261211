@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { PromptInput } from './components/PromptInput';
 import { ComponentCard } from './components/ComponentCard';
 import { useComponentGenerator } from './hooks/useComponentGenerator';
+import { readLocalStorage, writeLocalStorage } from './utils/localStorage';
 import type { Provider } from './types';
 import './App.css';
 
@@ -13,12 +14,14 @@ const PROVIDER_CONFIG = {
 function App() {
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
-  const [provider, setProvider] = useState<Provider>('google');
+  const [provider, setProvider] = useState<Provider>(() =>
+    readLocalStorage('provider') === 'anthropic' ? 'anthropic' : 'google',
+  );
   const [envKeys, setEnvKeys] = useState<Record<Provider, boolean>>({
     anthropic: false,
     google: false,
   });
-  const { components, isLoading, error, generate, removeComponent, clearAll } =
+  const { components, promptHistory, isLoading, error, generate, removeComponent, clearAll } =
     useComponentGenerator();
 
   useEffect(() => {
@@ -40,6 +43,7 @@ function App() {
 
   const handleProviderChange = (newProvider: Provider) => {
     setProvider(newProvider);
+    writeLocalStorage('provider', newProvider);
     setApiKey('');
   };
 
@@ -59,7 +63,7 @@ function App() {
         <div className="workspace">
           <div className="workspace-controls">
             <section className="composer-panel" aria-label="컴포넌트 생성">
-              <PromptInput onGenerate={handleGenerate} isLoading={isLoading} />
+              <PromptInput onGenerate={handleGenerate} isLoading={isLoading} promptHistory={promptHistory} />
             </section>
 
             <aside className="settings-panel" aria-label="실행 설정">

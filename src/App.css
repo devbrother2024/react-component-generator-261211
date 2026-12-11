@@ -238,3 +238,11 @@
   .prompt-submit { justify-content: end; }
   .settings-panel { grid-template-columns: minmax(0, 1fr); }
 }
+
+.prompt-history-entry {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
